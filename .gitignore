@@ -1,39 +1,9 @@
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-
-# Virtual Environment
-venv/
-env/
-ENV/
-
-# Flask
-instance/
-.webassets-cache
-
-# Environment variables
+node_modules/
+dist/
 .env
-
-# VS Code
-.vscode/
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Logs
+.env.*
+!.env.example
+server/uploads/
+server/.dev-mails/
 *.log
-
-# Model files (IMPORTANT for ML projects)
-*.pt
-*.pth
-*.h5
-*.onnx
-
-# Dataset (optional - if large)
-dataset/
-
-# Temporary files
-*.tmp
+.DS_Store
