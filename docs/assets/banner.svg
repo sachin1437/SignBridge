@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" role="img" aria-label="SignBridge — Communication Beyond Words">
+  <rect width="1200" height="420" fill="#172D29"/>
+  <rect x="40" y="40" width="1120" height="340" rx="14" fill="none" stroke="#2A4A44" stroke-width="2"/>
+  <g transform="translate(110 150)">
+    <rect width="72" height="72" rx="16" fill="#C47B55"/>
+    <path d="M20 50c0-14 7-26 16-26s16 12 16 26" fill="none" stroke="#172D29" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="36" cy="22" r="5" fill="#172D29"/>
+  </g>
+  <text x="210" y="205" font-family="Manrope, Inter, Arial, sans-serif" font-size="88" font-weight="800" letter-spacing="-1" fill="#F8F5ED">SignBridge</text>
+  <text x="112" y="285" font-family="Inter, Arial, sans-serif" font-size="34" fill="#A8B8A0">Communication Beyond Words.</text>
+  <text x="112" y="330" font-family="Inter, Arial, sans-serif" font-size="22" fill="#E8E5DC" opacity="0.8">Video calls, chat and friends — built for Indian Sign Language.</text>
+  <g fill="none" stroke="#C47B55" stroke-width="3" stroke-dasharray="9 8">
+    <rect x="820" y="120" width="120" height="150" rx="12"/>
+    <rect x="990" y="120" width="120" height="150" rx="12"/>
+  </g>
+  <g fill="none" stroke="#A8B8A0" stroke-width="3">
+    <ellipse cx="965" cy="98" rx="26" ry="32" transform="translate(0 -8)"/>
+    <path d="M880 300 C884 240 920 215 965 215 C1010 215 1046 240 1050 300"/>
+  </g>
+</svg>

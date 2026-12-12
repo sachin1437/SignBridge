@@ -1,0 +1,283 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useSelector } from 'react-redux';
+import { callApi } from '../services/api.js';
+import { emitAsync } from '../services/socket.js';
+import { MeshTransport } from '../webrtc/MeshTransport.js';
+import { getRecognitionProvider } from '../ai/RecognitionProvider.js';
+import { CALL_ERRORS, QUALITY_PRESETS } from '../constants/index.js';
+import { useSocket } from './SocketContext.jsx';
+import { useToast } from './ToastContext.jsx';
+
+const CallContext = createContext(null);
+export const useCall = () => useContext(CallContext);
+
+const isFree = (phase) => phase === 'idle' || phase === 'ended';
+const mediaErrorMessage = (err) => CALL_ERRORS[err?.name] || err?.message || 'Could not start your camera.';
+
+function videoConstraints({ quality, deviceId, facing }) {
+  const p = QUALITY_PRESETS[quality];
+  return {
+    width: { ideal: p.width }, height: { ideal: p.height }, frameRate: { ideal: p.frameRate },
+    ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing }),
+  };
+}
+
+export function CallProvider({ children }) {
+  const { socket } = useSocket();
+  const toast = useToast();
+  const me = useSelector((s) => s.auth.user);
+
+  const [phase, setPhase] = useState('idle'); // idle | preparing | ringing | connecting | connected | ended
+  const [callInfo, setCallInfo] = useState(null);
+  const [peers, setPeers] = useState({});
+  const [incoming, setIncoming] = useState(null);
+  const [localStream, setLocalStream] = useState(null);
+  const [micOn, setMicOn] = useState(true);
+  const [camOn, setCamOn] = useState(true);
+  const [error, setError] = useState('');
+  const [endReason, setEndReason] = useState('');
+  const [devices, setDevices] = useState({ video: [], audio: [] });
+  const [quality, setQualityState] = useState('clarity');
+  const [facing, setFacing] = useState('user');
+  const [maxParticipants, setMaxParticipants] = useState(4);
+
+  const transportRef = useRef(null);
+  const streamRef = useRef(null);
+  const callIdRef = useRef(null);
+  const phaseRef = useRef('idle');
+  const selectedRef = useRef({ video: '', audio: '' });
+  phaseRef.current = phase;
+
+  const refreshDevices = useCallback(async () => {
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      setDevices({ video: list.filter((d) => d.kind === 'videoinput'), audio: list.filter((d) => d.kind === 'audioinput') });
+    } catch { /* ignore */ }
+  }, []);
+
+  const stopMedia = useCallback(() => {
+    getRecognitionProvider().stop?.();
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    setLocalStream(null);
+  }, []);
+
+  const cleanup = useCallback((reason = 'ended', message = '') => {
+    transportRef.current?.closeAll();
+    transportRef.current = null;
+    stopMedia();
+    callIdRef.current = null;
+    setPeers({});
+    setEndReason(reason);
+    if (message) setError(message);
+    setPhase((p) => (p === 'idle' ? 'idle' : 'ended'));
+  }, [stopMedia]);
+
+  const resetCall = useCallback(() => {
+    setPhase('idle'); setCallInfo(null); setError(''); setEndReason(''); setPeers({});
+  }, []);
+
+  const acquireMedia = useCallback(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: videoConstraints({ quality, deviceId: selectedRef.current.video, facing }),
+      audio: { echoCancellation: true, noiseSuppression: true, ...(selectedRef.current.audio ? { deviceId: { exact: selectedRef.current.audio } } : {}) },
+    });
+    stream.getVideoTracks().forEach((t) => { t.contentHint = 'motion'; }); // keep frame rate high for hand movement
+    streamRef.current = stream;
+    setLocalStream(stream);
+    setMicOn(true); setCamOn(true);
+    refreshDevices();
+    return stream;
+  }, [quality, facing, refreshDevices]);
+
+  const setPeer = useCallback((userId, patch) => {
+    setPeers((p) => (p[userId] || patch.user ? { ...p, [userId]: { ...p[userId], ...patch } } : p));
+  }, []);
+
+  const buildTransport = useCallback((iceServers) => {
+    const transport = new MeshTransport({
+      selfId: me.id,
+      iceServers,
+      getLocalStream: () => streamRef.current,
+      send: (event, payload) => socket?.emit(event, { callId: callIdRef.current, ...payload }),
+      onRemoteStream: (userId, stream) => setPeer(userId, { stream }),
+      onPeerState: (userId, state) => setPeer(userId, { state }),
+    });
+    transportRef.current = transport;
+    return transport;
+  }, [me?.id, socket, setPeer]);
+
+  // ---- derived call phase ----
+  useEffect(() => {
+    const states = Object.values(peers).map((p) => p.state);
+    if (['ringing', 'connecting'].includes(phase) && states.includes('connected')) setPhase('connected');
+    else if (phase === 'ringing' && states.includes('connecting')) setPhase('connecting');
+  }, [peers, phase]);
+
+  // ---- socket listeners ----
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onIncoming = (c) => { if (isFree(phaseRef.current)) setIncoming(c); };
+    const onDismiss = ({ callId }) => setIncoming((i) => (i?.callId === callId ? null : i));
+    const onSignal = (event) => (p) => { if (p.callId === callIdRef.current) transportRef.current?.handleSignal(event, p).catch((e) => console.warn(event, e)); };
+    const onJoined = ({ callId, user }) => { if (callId === callIdRef.current) setPeer(user.id, { user, state: 'connecting' }); };
+    const onLeft = ({ callId, userId }) => {
+      if (callId !== callIdRef.current) return;
+      transportRef.current?.closePeer(userId);
+      setPeers((p) => { const { [userId]: gone, ...rest } = p; if (gone?.user) toast.toast(`${gone.user.name} left the call.`); return rest; });
+    };
+    const onRejected = ({ callId, userId }) => { if (callId === callIdRef.current) setPeer(userId, { state: 'declined' }); };
+    const onMissed = ({ callId, userId }) => { if (callId === callIdRef.current) setPeer(userId, { state: 'missed' }); };
+    const onEnded = ({ callId, reason }) => { if (callId === callIdRef.current) cleanup(reason); };
+    const onBusy = () => toast.toast('They are on another call.');
+    const onConnect = () => {
+      if (!callIdRef.current) return;
+      emitAsync(socket, 'call:rejoin', { callId: callIdRef.current }).catch(() => cleanup('connection-lost', 'The call ended because your connection dropped.'));
+    };
+    const offer = onSignal('webrtc:offer'); const answer = onSignal('webrtc:answer'); const ice = onSignal('webrtc:ice-candidate');
+    socket.on('call:incoming', onIncoming); socket.on('call:dismiss', onDismiss);
+    socket.on('webrtc:offer', offer); socket.on('webrtc:answer', answer); socket.on('webrtc:ice-candidate', ice);
+    socket.on('group:participant:joined', onJoined); socket.on('group:participant:left', onLeft);
+    socket.on('call:rejected', onRejected); socket.on('call:missed', onMissed); socket.on('call:ended', onEnded);
+    socket.on('call:busy', onBusy); socket.on('connect', onConnect);
+    return () => {
+      socket.off('call:incoming', onIncoming); socket.off('call:dismiss', onDismiss);
+      socket.off('webrtc:offer', offer); socket.off('webrtc:answer', answer); socket.off('webrtc:ice-candidate', ice);
+      socket.off('group:participant:joined', onJoined); socket.off('group:participant:left', onLeft);
+      socket.off('call:rejected', onRejected); socket.off('call:missed', onMissed); socket.off('call:ended', onEnded);
+      socket.off('call:busy', onBusy); socket.off('connect', onConnect);
+    };
+  }, [socket, cleanup, setPeer, toast]);
+
+  // Release camera and connections if the provider unmounts (sign-out, tab close handled by the browser).
+  useEffect(() => () => { transportRef.current?.closeAll(); streamRef.current?.getTracks().forEach((t) => t.stop()); }, []);
+  useEffect(() => {
+    const onUnload = () => { if (callIdRef.current) socket?.emit('call:leave', { callId: callIdRef.current }); };
+    window.addEventListener('pagehide', onUnload);
+    return () => window.removeEventListener('pagehide', onUnload);
+  }, [socket]);
+
+  // ---- actions ----
+  const startCall = useCallback(async (friends, callType = 'one-to-one') => {
+    if (!isFree(phaseRef.current)) return false;
+    setPhase('preparing'); setError(''); setEndReason(''); setPeers({});
+    try {
+      const [{ iceServers, maxParticipants: max }] = await Promise.all([callApi.ice(), acquireMedia()]);
+      setMaxParticipants(max);
+      const res = await emitAsync(socket, 'call:invite', { calleeIds: friends.map((f) => f.id), callType });
+      callIdRef.current = res.callId;
+      buildTransport(iceServers);
+      setCallInfo({ callId: res.callId, callType: res.callType });
+      setPeers(Object.fromEntries(res.invited.map((u) => [u.id, { user: u, state: 'ringing' }])));
+      if (res.unavailable?.length) toast.toast(`${res.unavailable.length} ${res.unavailable.length === 1 ? 'person was' : 'people were'} not available to join.`);
+      setPhase('ringing');
+      return true;
+    } catch (err) {
+      cleanup('error', err.name ? mediaErrorMessage(err) : err.message);
+      return false;
+    }
+  }, [socket, acquireMedia, buildTransport, cleanup, toast]);
+
+  const acceptIncoming = useCallback(async () => {
+    const inc = incoming;
+    if (!inc || !isFree(phaseRef.current)) return false;
+    setIncoming(null); setPhase('preparing'); setError(''); setEndReason(''); setPeers({});
+    try {
+      const [{ iceServers, maxParticipants: max }] = await Promise.all([callApi.ice(), acquireMedia()]);
+      setMaxParticipants(max);
+      callIdRef.current = inc.callId;
+      const transport = buildTransport(iceServers);
+      const res = await emitAsync(socket, 'call:accept', { callId: inc.callId });
+      setCallInfo({ callId: inc.callId, callType: res.callType });
+      setPeers(Object.fromEntries(res.participants.map((u) => [u.id, { user: u, state: 'connecting' }])));
+      res.participants.forEach((u) => transport.connectTo(u.id)); // the newcomer always sends the offers
+      setPhase('connecting');
+      return true;
+    } catch (err) {
+      cleanup('error', err.code === 'CALL_GONE' ? 'This call has already ended.' : err.name ? mediaErrorMessage(err) : err.message);
+      return false;
+    }
+  }, [incoming, socket, acquireMedia, buildTransport, cleanup]);
+
+  const rejectIncoming = useCallback(() => {
+    if (!incoming) return;
+    socket?.emit('call:reject', { callId: incoming.callId });
+    setIncoming(null);
+  }, [incoming, socket]);
+
+  const hangUp = useCallback(() => {
+    if (callIdRef.current) socket?.emit('call:end', { callId: callIdRef.current });
+    cleanup('ended');
+    resetCall(); // we ended it ourselves, so there is no ended screen to show
+  }, [socket, cleanup, resetCall]);
+
+  const inviteMore = useCallback(async (users) => {
+    const res = await emitAsync(socket, 'group:call:invite', { callId: callIdRef.current, userIds: users.map((u) => u.id) });
+    setPeers((p) => ({ ...p, ...Object.fromEntries(res.invited.map((u) => [u.id, { user: u, state: 'ringing' }])) }));
+    if (res.unavailable?.length) toast.toast('Some friends are offline, busy, or the call is full.');
+  }, [socket, toast]);
+
+  const toggleMic = useCallback(() => {
+    const track = streamRef.current?.getAudioTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    setMicOn(track.enabled);
+  }, []);
+  const toggleCam = useCallback(() => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    setCamOn(track.enabled);
+  }, []);
+
+  const swapTrack = useCallback(async (kind, constraints) => {
+    const fresh = await navigator.mediaDevices.getUserMedia(constraints);
+    const track = fresh.getTracks()[0];
+    if (kind === 'video') track.contentHint = 'motion';
+    const stream = streamRef.current;
+    const old = kind === 'video' ? stream.getVideoTracks()[0] : stream.getAudioTracks()[0];
+    track.enabled = old ? old.enabled : true;
+    if (old) { stream.removeTrack(old); old.stop(); }
+    stream.addTrack(track);
+    await transportRef.current?.replaceTrack(kind, track);
+    setLocalStream(new MediaStream(stream.getTracks())); // new object so React re-renders the preview
+    streamRef.current = stream;
+    refreshDevices();
+  }, [refreshDevices]);
+
+  const selectCamera = useCallback(async (deviceId) => {
+    selectedRef.current.video = deviceId;
+    try { await swapTrack('video', { video: videoConstraints({ quality, deviceId, facing }) }); } catch (e) { toast.error(mediaErrorMessage(e)); }
+  }, [swapTrack, quality, facing, toast]);
+  const selectMic = useCallback(async (deviceId) => {
+    selectedRef.current.audio = deviceId;
+    try { await swapTrack('audio', { audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true } }); } catch (e) { toast.error(mediaErrorMessage(e)); }
+  }, [swapTrack, toast]);
+  const flipCamera = useCallback(async () => {
+    const next = facing === 'user' ? 'environment' : 'user';
+    selectedRef.current.video = '';
+    try { await swapTrack('video', { video: videoConstraints({ quality, deviceId: '', facing: next }) }); setFacing(next); }
+    catch (e) { toast.error(mediaErrorMessage(e)); }
+  }, [facing, quality, swapTrack, toast]);
+  const setQuality = useCallback(async (q) => {
+    setQualityState(q);
+    const track = streamRef.current?.getVideoTracks()[0];
+    const p = QUALITY_PRESETS[q];
+    try { await track?.applyConstraints({ width: { ideal: p.width }, height: { ideal: p.height }, frameRate: { ideal: p.frameRate } }); }
+    catch (e) { toast.error(mediaErrorMessage(e)); }
+  }, [toast]);
+
+  // Optional AI hook: only runs if a real provider was registered by the integration team.
+  useEffect(() => {
+    if (phase !== 'connected' || !localStream || !callInfo) return;
+    getRecognitionProvider().start?.({ stream: localStream, sessionId: callInfo.callId, participantId: me.id, onResult: () => {} });
+  }, [phase, callInfo, me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const value = useMemo(() => ({
+    phase, callInfo, peers, incoming, localStream, micOn, camOn, error, endReason, devices, quality, facing, maxParticipants,
+    startCall, acceptIncoming, rejectIncoming, hangUp, inviteMore, toggleMic, toggleCam, selectCamera, selectMic, flipCamera, setQuality, resetCall,
+  }), [phase, callInfo, peers, incoming, localStream, micOn, camOn, error, endReason, devices, quality, facing, maxParticipants,
+    startCall, acceptIncoming, rejectIncoming, hangUp, inviteMore, toggleMic, toggleCam, selectCamera, selectMic, flipCamera, setQuality, resetCall]);
+
+  return <CallContext.Provider value={value}>{children}</CallContext.Provider>;
+}
