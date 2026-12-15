@@ -7,3 +7,12 @@ server/uploads/
 server/.dev-mails/
 *.log
 .DS_Store
+
+# ML: generated data, caches and local copies
+**/__pycache__/
+*.pyc
+ml/landmarks*.npz
+ml/hand_landmarker.task
+
+# Editor settings
+.vscode/

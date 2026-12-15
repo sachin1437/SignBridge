@@ -15,7 +15,7 @@
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-hand%20landmarks-C47B55?style=for-the-badge&logoColor=172D29)
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-signer--independent%20study-C47B55?style=for-the-badge&logo=scikitlearn&logoColor=172D29)
 
-[The idea](#-the-idea) · [Module A: Platform](#-module-a--the-platform) · [Module B: Research](#-module-b--the-research) · [How they connect](#-how-the-two-modules-connect) · [Quick start](#-quick-start) · [Ethics](#-responsible-use-and-ethics) · [Roadmap](#-roadmap)
+[The idea](#-the-idea) · [Module A: Platform](#-module-a--the-platform) · [Module B: Research](#-module-b--the-research) · [ML pipeline](#-ml-pipeline) · [How they connect](#-how-the-two-modules-connect) · [Quick start](#-quick-start) · [Ethics](#-responsible-use-and-ethics) · [Roadmap](#-roadmap)
 
 </div>
 
@@ -126,6 +126,7 @@ Most video apps shrink you into a corner, crop the edges and float buttons over 
 ## 🔬 Module B · The research
 
 > **Paper:** *Signer-Independent Evaluation of Static Image Indian Sign Language Recognition: A Preliminary Study*
+> **Authors:** Sachin Gupta, Aman Kumar Jha, Anupam Singh, Komal Kumari, Kajal, Dr. Neeraj Mathur
 > Accepted at **ASCI 2026**, Manipal University Jaipur, 17–18 December 2026 (online). Camera-ready submitted, not yet published.
 > 📄 Full report: [`docs/research/ISL_Signer_Independent_Evaluation_Report.pdf`](docs/research/ISL_Signer_Independent_Evaluation_Report.pdf)
 
@@ -244,6 +245,8 @@ flowchart LR
 | Research: dataset, features, three models, five protocols, statistics, paper | ✅ Done, paper accepted |
 | Running the trained landmark model inside the call UI | 🔜 **Planned**, not integrated yet |
 | Live captions in calls | 🔜 Planned, intentionally not in the first release |
+| ML pipeline in `ml/` (landmark extraction, training, JSON export) | 🟡 Written, not yet run on the real dataset |
+| Browser provider in `client/src/ai/` (MediaPipe plus the exported model) | 🟡 Written and tested on synthetic data, not yet checked in a real call |
 
 **Why landmarks are a good fit for a browser.** The study classifies 126 numbers per image rather than pixels, so the model is tiny and runs on an ordinary CPU. That means recognition can run **on the user’s own device**, and video never has to leave it.
 
@@ -270,6 +273,27 @@ setRecognitionProvider(new IslLandmarkProvider());
 
 ---
 
+## 🧠 ML pipeline
+
+The `ml/` folder is the Python side of Module B. It turns a folder of gesture photographs into one JSON model file that the browser can run. The browser side lives in `client/src/ai/`.
+
+| Step | File | What it does |
+|---|---|---|
+| 1 | `ml/extract.py` | Reads `dataset/<Gesture_Name>/S01_0001.jpg`, runs the MediaPipe HandLandmarker on each image (up to two hands) and saves the landmarks. The signer id is read from the `S01_` file name prefix |
+| 2 | `ml/train.py` | Builds the features, trains a small multilayer perceptron (128 and 64 units), prints accuracy, macro F1, a per-class report and the most confused class pairs, then exports `client/public/models/isl-model.json` |
+| 3 | `client/src/ai/MediaPipeIslProvider.js` | Implements `RecognitionProvider`. Runs the HandLandmarker on the local camera stream, classifies each frame with the exported model and emits `RecognitionResult` objects |
+
+**Features.** Each frame becomes 126 numbers: two hand slots, 21 landmarks each, 3 coordinates each. Coordinates are relative to the wrist and divided by the hand's size in the image plane. A missing second hand is filled with zeros. The same logic is written twice, in `ml/features.py` and `client/src/ai/features.js`, and `client/src/ai/ai.test.js` checks that both give the same features and the same probabilities.
+
+**Training.** `--holdout-signers S03,S07` tests on signers the model never saw, which is the number to report. A random split (`--test-frac`) is available but is the optimistic one. Training samples are augmented with flips, small rotations, scale changes and jitter to cover different phones. Test samples are never augmented.
+
+**In the browser.** The model is plain JSON and the forward pass is a few lines of JavaScript in `classifier.js`, so there is no TensorFlow.js dependency. A gesture is reported when it wins enough votes inside a short window and stays stable for about 400 ms. Frames below the confidence threshold are ignored. Video is processed on the user's device and never uploaded.
+
+> ⚠️ **Not yet identical to the study's pipeline.** The accuracy figures in Module B only apply if the app reproduces the study's features exactly. The `ml/` code has not been compared line by line with the study's analysis scripts (Appendix D of the report). Three things need checking: how the two hand slots are assigned (`ml/` orders hands left to right by wrist position, while the study used MediaPipe's Left/Right labels), how the wrist-relative scaling is defined, and which MediaPipe version and settings were used. Until that comparison is done, treat the model in `ml/` as a new model and report its own signer-independent accuracy.
+
+**What has been tested.** The parity test and the training script have only been run on synthetic landmarks. That proves the Python and JavaScript code agree with each other. It says nothing about accuracy on real signers, and the pipeline has not yet been run on the real dataset or inside a real call.
+
+---
 ## 🏗 Platform architecture
 
 ```mermaid
@@ -324,6 +348,7 @@ sequenceDiagram
 | Backend | Node.js, Express 4, Mongoose, Socket.IO, JWT, bcryptjs, Nodemailer, Zod, Helmet, rate limiting, Multer |
 | Data and media | MongoDB, WebRTC (perfect-negotiation mesh), STUN, TURN (coturn) |
 | Research | Python, MediaPipe Hands 0.10.21, scikit-learn, pandas, NumPy, SciPy, joblib |
+| ML pipeline | Python, MediaPipe HandLandmarker, scikit-learn MLP exported as JSON. In the browser: `@mediapipe/tasks-vision` and a plain JavaScript forward pass |
 | Testing | Node test runner, Vitest, Testing Library |
 
 ---
@@ -375,6 +400,32 @@ Open **http://localhost:5173**, register, and read the OTP from your inbox (or f
 The analysis scripts (`common.py`, `final.py`, `heavy.py`, `heavy2.py`, `light.py`, `stats.py`) and the full results tables are in **Appendix D** of [the report](docs/research/ISL_Signer_Independent_Evaluation_Report.pdf). They read a single feature file (647 rows × 126 features), use fixed seeds, and run on a CPU. The photographs themselves are **not** included in this repository (see [Responsible use](#-responsible-use-and-ethics)).
 </details>
 
+<details>
+<summary><b>Training and running the recognition model (ml/)</b></summary>
+
+Run these in PowerShell from the repository root. Python 3.11 and conda are assumed.
+
+```powershell
+conda create -n signbridge python=3.11 -y
+conda activate signbridge
+cd ml
+pip install -r requirements.txt
+Invoke-WebRequest https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task -OutFile hand_landmarker.task
+python extract.py --data C:\path\to\dataset
+python train.py --holdout-signers S03,S07
+```
+
+Then copy `hand_landmarker.task` into `client/public/models/`, next to the `isl-model.json` that `train.py` wrote. The dataset layout is `dataset/<Gesture_Name>/S01_0001.jpg`, where `S01` is the signer id. To turn recognition on in the app, add this to `client/src/main.jsx`:
+
+```js
+import { setRecognitionProvider } from './ai/RecognitionProvider.js';
+import { MediaPipeIslProvider } from './ai/MediaPipeIslProvider.js';
+setRecognitionProvider(new MediaPipeIslProvider());
+```
+
+The client also needs the MediaPipe package: run `npm install @mediapipe/tasks-vision@0.10.21` inside `client/`. Results are not shown on screen yet, because the call UI does not display captions.
+</details>
+
 ---
 
 ## 🔒 Security
@@ -409,6 +460,7 @@ The analysis scripts (`common.py`, `final.py`, `heavy.py`, `heavy2.py`, `light.p
 SignBridge/
 ├── client/                 React + Vite app (components, pages, context, webrtc/, ai/)
 ├── server/                 Express + Socket.IO API (models, services, sockets, webrtc/)
+├── ml/                     Landmark extraction, training and model export (Python)
 ├── docs/
 │   ├── architecture.md · api-documentation.md · socket-events.md
 │   ├── database-schema.md · ai-integration.md · testing.md
@@ -427,6 +479,7 @@ SignBridge/
 | [`docs/ai-integration.md`](docs/ai-integration.md) | Contract and conventions for plugging in recognition |
 | [`docs/testing.md`](docs/testing.md) | Automated tests and the manual test plan |
 | [`docs/research/`](docs/research/ISL_Signer_Independent_Evaluation_Report.pdf) | The full research report |
+| [`ml/README.md`](ml/README.md) | Running the extraction and training scripts |
 
 ---
 
@@ -437,6 +490,8 @@ npm test          # server (node:test) + client (Vitest)
 ```
 
 Automated tests cover OTP handling, validation, privacy serialisation and the WebRTC connection logic. Flows that need a live database, mail and real browsers (signup, friends, chat, real calls) are covered by the checklist in [`docs/testing.md`](docs/testing.md).
+
+The recognition code has its own test, `client/src/ai/ai.test.js`, which runs with the client tests. It checks that the JavaScript feature code and classifier match the Python output on saved examples. The saved examples use synthetic landmarks, so a pass means the two implementations agree, not that the model is accurate.
 
 ---
 
@@ -456,6 +511,9 @@ Automated tests cover OTP handling, validation, privacy serialisation and the We
 - [ ] Second annotator for contributor identity, pixel-level duplicate check
 - [ ] Transformer encoder over landmarks, closer look at confused pairs (`Sit`/`Stand_Up`, `Help`/`Yes`)
 - [ ] Live captions, once recognition is validated with fluent signers
+- [ ] Compare `ml/features.py` with the study's Appendix D scripts (hand slot assignment, scaling, MediaPipe version) and fix any difference
+- [ ] Retrain on the new multi-signer key-frame dataset and report the signer-independent result from `--holdout-signers`
+- [ ] Show recognition results in the call UI, labelled as experimental
 
 ---
 
@@ -465,7 +523,7 @@ Automated tests cover OTP handling, validation, privacy serialisation and the We
 |---|---|
 | **A · Full-stack communication platform** | Aman Kumar Jha |
 | **B · Signer-independent ISL recognition study** | Sachin Gupta |
-| Faculty guide | *(add name)* |
+| Faculty guide | Dr. Neeraj Mathur |
 
 ## 📄 Citation and license
 

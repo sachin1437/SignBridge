@@ -1,0 +1,27 @@
+{
+  "model": "svm",
+  "aug": 8,
+  "classes": [
+    "Call_me",
+    "Greetings",
+    "Happy",
+    "Hello",
+    "Help",
+    "Hurts",
+    "I_Hate_You",
+    "I_Love_You",
+    "Me",
+    "No",
+    "No_Gesture",
+    "Perfect",
+    "Please",
+    "Sit",
+    "Stand_Up",
+    "Stop",
+    "Yes",
+    "You"
+  ],
+  "accuracy": 0.8914728682170543,
+  "macro_f1": 0.8770758075582636,
+  "holdout_signers": null
+}
