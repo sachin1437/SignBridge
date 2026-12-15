@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.1",
+    "@mediapipe/tasks-vision": "^0.10.21",
     "@reduxjs/toolkit": "^2.5.0",
     "axios": "^1.7.9",
     "lucide-react": "^0.469.0",
