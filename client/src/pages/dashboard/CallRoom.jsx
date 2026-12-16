@@ -8,6 +8,7 @@ import { VideoCall } from '../../components/video/VideoCall.jsx';
 import { GroupVideoGrid } from '../../components/video/GroupVideoGrid.jsx';
 import { VideoTile } from '../../components/video/VideoTile.jsx';
 import { VideoCallControls } from '../../components/video/VideoCallControls.jsx';
+import { CaptionBar } from '../../components/video/CaptionBar.jsx';
 import { CameraSettings } from '../../components/video/CameraSettings.jsx';
 import { ParticipantList } from '../../components/video/ParticipantList.jsx';
 import { OutgoingCallScreen } from '../../components/video/OutgoingCallScreen.jsx';
@@ -88,6 +89,9 @@ export default function CallRoom() {
             <VideoCall remote={visiblePeers[0] ? peerTile(visiblePeers[0]).props : { user: peerList[0]?.[1].user, label: 'Waiting…', state: 'connecting' }} local={localTile} />
           )}
         </div>
+        {call.phase === 'connected' && (
+          <CaptionBar captions={call.captions} aiStatus={call.aiStatus} aiError={call.aiError} speakOn={call.speakOn} onToggleSpeak={call.toggleSpeak} />
+        )}
         <VideoCallControls
           micOn={call.micOn} camOn={call.camOn} onMic={call.toggleMic} onCam={call.toggleCam} onFlip={call.flipCamera}
           canFlip={call.devices.video.length > 1 && /Android|iPhone|iPad/i.test(navigator.userAgent)}

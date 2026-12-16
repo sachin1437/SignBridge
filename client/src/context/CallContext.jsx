@@ -40,13 +40,38 @@ export function CallProvider({ children }) {
   const [quality, setQualityState] = useState('clarity');
   const [facing, setFacing] = useState('user');
   const [maxParticipants, setMaxParticipants] = useState(4);
+  const [captions, setCaptions] = useState([]); // last few recognised signs, yours and theirs
+  const [aiStatus, setAiStatus] = useState('off'); // off | loading | ready | error
+  const [aiError, setAiError] = useState('');
+  const [speakOn, setSpeakOn] = useState(true);
 
   const transportRef = useRef(null);
   const streamRef = useRef(null);
   const callIdRef = useRef(null);
   const phaseRef = useRef('idle');
   const selectedRef = useRef({ video: '', audio: '' });
+  const peersRef = useRef({});
+  const speakRef = useRef(true);
+  const resultRef = useRef(null);
   phaseRef.current = phase;
+  peersRef.current = peers;
+
+  const addCaption = useCallback((entry) => {
+    setCaptions((list) => [...list, { id: `${entry.userId}-${entry.ts}`, ...entry }].slice(-4));
+  }, []);
+
+  // Speaks what the other person signed, on this device only.
+  const speak = useCallback((text) => {
+    if (!speakRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  }, []);
+
+  const toggleSpeak = useCallback(() => {
+    speakRef.current = !speakRef.current;
+    setSpeakOn(speakRef.current);
+    if (!speakRef.current) window.speechSynthesis?.cancel();
+  }, []);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -57,9 +82,11 @@ export function CallProvider({ children }) {
 
   const stopMedia = useCallback(() => {
     getRecognitionProvider().stop?.();
+    window.speechSynthesis?.cancel();
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     setLocalStream(null);
+    setAiStatus('off'); setAiError(''); setCaptions([]);
   }, []);
 
   const cleanup = useCallback((reason = 'ended', message = '') => {
@@ -130,6 +157,11 @@ export function CallProvider({ children }) {
     const onMissed = ({ callId, userId }) => { if (callId === callIdRef.current) setPeer(userId, { state: 'missed' }); };
     const onEnded = ({ callId, reason }) => { if (callId === callIdRef.current) cleanup(reason); };
     const onBusy = () => toast.toast('They are on another call.');
+    const onCaption = ({ callId, from, text }) => {
+      if (callId !== callIdRef.current || !text) return;
+      addCaption({ userId: from, name: peersRef.current[from]?.user?.name ?? 'Participant', text, ts: Date.now() });
+      speak(text);
+    };
     const onConnect = () => {
       if (!callIdRef.current) return;
       emitAsync(socket, 'call:rejoin', { callId: callIdRef.current }).catch(() => cleanup('connection-lost', 'The call ended because your connection dropped.'));
@@ -139,15 +171,15 @@ export function CallProvider({ children }) {
     socket.on('webrtc:offer', offer); socket.on('webrtc:answer', answer); socket.on('webrtc:ice-candidate', ice);
     socket.on('group:participant:joined', onJoined); socket.on('group:participant:left', onLeft);
     socket.on('call:rejected', onRejected); socket.on('call:missed', onMissed); socket.on('call:ended', onEnded);
-    socket.on('call:busy', onBusy); socket.on('connect', onConnect);
+    socket.on('call:busy', onBusy); socket.on('connect', onConnect); socket.on('caption:recv', onCaption);
     return () => {
       socket.off('call:incoming', onIncoming); socket.off('call:dismiss', onDismiss);
       socket.off('webrtc:offer', offer); socket.off('webrtc:answer', answer); socket.off('webrtc:ice-candidate', ice);
       socket.off('group:participant:joined', onJoined); socket.off('group:participant:left', onLeft);
       socket.off('call:rejected', onRejected); socket.off('call:missed', onMissed); socket.off('call:ended', onEnded);
-      socket.off('call:busy', onBusy); socket.off('connect', onConnect);
+      socket.off('call:busy', onBusy); socket.off('connect', onConnect); socket.off('caption:recv', onCaption);
     };
-  }, [socket, cleanup, setPeer, toast]);
+  }, [socket, cleanup, setPeer, toast, addCaption, speak]);
 
   // Release camera and connections if the provider unmounts (sign-out, tab close handled by the browser).
   useEffect(() => () => { transportRef.current?.closeAll(); streamRef.current?.getTracks().forEach((t) => t.stop()); }, []);
@@ -268,15 +300,27 @@ export function CallProvider({ children }) {
   }, [toast]);
 
   // Optional AI hook: only runs if a real provider was registered by the integration team.
+  resultRef.current = (r) => {
+    if (r.status === 'processing') { setAiStatus('loading'); setAiError(''); }
+    else if (r.status === 'idle') setAiStatus('ready');
+    else if (r.status === 'error') { setAiStatus('error'); setAiError(r.text || 'Sign recognition could not start.'); }
+    else if (r.status === 'result' && r.text) {
+      setAiStatus('ready');
+      addCaption({ userId: me.id, name: 'You', text: r.text, ts: r.timestamp });
+      if (callIdRef.current) socket?.emit('caption:send', { callId: callIdRef.current, text: r.text });
+    }
+  };
   useEffect(() => {
     if (phase !== 'connected' || !localStream || !callInfo) return;
-    getRecognitionProvider().start?.({ stream: localStream, sessionId: callInfo.callId, participantId: me.id, onResult: () => {} });
+    getRecognitionProvider().start?.({ stream: localStream, sessionId: callInfo.callId, participantId: me.id, onResult: (r) => resultRef.current?.(r) });
   }, [phase, callInfo, me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const value = useMemo(() => ({
     phase, callInfo, peers, incoming, localStream, micOn, camOn, error, endReason, devices, quality, facing, maxParticipants,
+    captions, aiStatus, aiError, speakOn, toggleSpeak,
     startCall, acceptIncoming, rejectIncoming, hangUp, inviteMore, toggleMic, toggleCam, selectCamera, selectMic, flipCamera, setQuality, resetCall,
   }), [phase, callInfo, peers, incoming, localStream, micOn, camOn, error, endReason, devices, quality, facing, maxParticipants,
+    captions, aiStatus, aiError, speakOn, toggleSpeak,
     startCall, acceptIncoming, rejectIncoming, hangUp, inviteMore, toggleMic, toggleCam, selectCamera, selectMic, flipCamera, setQuality, resetCall]);
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;
