@@ -90,7 +90,7 @@ export default function CallRoom() {
           )}
         </div>
         {call.phase === 'connected' && (
-          <CaptionBar captions={call.captions} aiStatus={call.aiStatus} aiError={call.aiError} speakOn={call.speakOn} onToggleSpeak={call.toggleSpeak} />
+          <CaptionBar captions={call.captions} draft={call.draft} aiStatus={call.aiStatus} aiError={call.aiError} speakOn={call.speakOn} onToggleSpeak={call.toggleSpeak} onSendNow={call.sendDraftNow} />
         )}
         <VideoCallControls
           micOn={call.micOn} camOn={call.camOn} onMic={call.toggleMic} onCam={call.toggleCam} onFlip={call.flipCamera}

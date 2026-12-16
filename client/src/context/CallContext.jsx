@@ -4,12 +4,18 @@ import { callApi } from '../services/api.js';
 import { emitAsync } from '../services/socket.js';
 import { MeshTransport } from '../webrtc/MeshTransport.js';
 import { getRecognitionProvider } from '../ai/RecognitionProvider.js';
+import { buildSentence } from '../ai/sentence.js';
+import { speakText } from '../ai/speech.js';
 import { CALL_ERRORS, QUALITY_PRESETS } from '../constants/index.js';
 import { useSocket } from './SocketContext.jsx';
 import { useToast } from './ToastContext.jsx';
 
 const CallContext = createContext(null);
 export const useCall = () => useContext(CallContext);
+
+// Signs signed close together become one sentence once this much quiet time passes (or six signs are collected).
+const SENTENCE_PAUSE_MS = 2000;
+const MAX_DRAFT_WORDS = 6;
 
 const isFree = (phase) => phase === 'idle' || phase === 'ended';
 const mediaErrorMessage = (err) => CALL_ERRORS[err?.name] || err?.message || 'Could not start your camera.';
@@ -44,6 +50,7 @@ export function CallProvider({ children }) {
   const [aiStatus, setAiStatus] = useState('off'); // off | loading | ready | error
   const [aiError, setAiError] = useState('');
   const [speakOn, setSpeakOn] = useState(true);
+  const [draft, setDraft] = useState([]); // signs collected so far for the sentence being built
 
   const transportRef = useRef(null);
   const streamRef = useRef(null);
@@ -53,6 +60,9 @@ export function CallProvider({ children }) {
   const peersRef = useRef({});
   const speakRef = useRef(true);
   const resultRef = useRef(null);
+  const draftRef = useRef([]);
+  const draftTimer = useRef(null);
+  const flushRef = useRef(() => {});
   phaseRef.current = phase;
   peersRef.current = peers;
 
@@ -62,10 +72,22 @@ export function CallProvider({ children }) {
 
   // Speaks what the other person signed, on this device only.
   const speak = useCallback((text) => {
-    if (!speakRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    if (speakRef.current) speakText(text);
   }, []);
+
+  // Turns the collected signs into one sentence, shows it, and sends it to the others in the call.
+  const flushDraft = useCallback(() => {
+    clearTimeout(draftTimer.current);
+    draftTimer.current = null;
+    const words = draftRef.current;
+    draftRef.current = [];
+    setDraft([]);
+    const text = buildSentence(words);
+    if (!text) return;
+    addCaption({ userId: me.id, name: 'You', mine: true, text, ts: Date.now() });
+    if (callIdRef.current) socket?.emit('caption:send', { callId: callIdRef.current, text });
+  }, [addCaption, me?.id, socket]);
+  flushRef.current = flushDraft;
 
   const toggleSpeak = useCallback(() => {
     speakRef.current = !speakRef.current;
@@ -83,6 +105,9 @@ export function CallProvider({ children }) {
   const stopMedia = useCallback(() => {
     getRecognitionProvider().stop?.();
     window.speechSynthesis?.cancel();
+    clearTimeout(draftTimer.current);
+    draftRef.current = [];
+    setDraft([]);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     setLocalStream(null);
@@ -306,8 +331,11 @@ export function CallProvider({ children }) {
     else if (r.status === 'error') { setAiStatus('error'); setAiError(r.text || 'Sign recognition could not start.'); }
     else if (r.status === 'result' && r.text) {
       setAiStatus('ready');
-      addCaption({ userId: me.id, name: 'You', text: r.text, ts: r.timestamp });
-      if (callIdRef.current) socket?.emit('caption:send', { callId: callIdRef.current, text: r.text });
+      draftRef.current = [...draftRef.current, r.text];
+      setDraft(draftRef.current);
+      clearTimeout(draftTimer.current);
+      if (draftRef.current.length >= MAX_DRAFT_WORDS) flushRef.current();
+      else draftTimer.current = setTimeout(() => flushRef.current(), SENTENCE_PAUSE_MS);
     }
   };
   useEffect(() => {
@@ -317,10 +345,10 @@ export function CallProvider({ children }) {
 
   const value = useMemo(() => ({
     phase, callInfo, peers, incoming, localStream, micOn, camOn, error, endReason, devices, quality, facing, maxParticipants,
-    captions, aiStatus, aiError, speakOn, toggleSpeak,
+    captions, draft, aiStatus, aiError, speakOn, toggleSpeak, sendDraftNow: flushDraft,
     startCall, acceptIncoming, rejectIncoming, hangUp, inviteMore, toggleMic, toggleCam, selectCamera, selectMic, flipCamera, setQuality, resetCall,
   }), [phase, callInfo, peers, incoming, localStream, micOn, camOn, error, endReason, devices, quality, facing, maxParticipants,
-    captions, aiStatus, aiError, speakOn, toggleSpeak,
+    captions, draft, aiStatus, aiError, speakOn, toggleSpeak, flushDraft,
     startCall, acceptIncoming, rejectIncoming, hangUp, inviteMore, toggleMic, toggleCam, selectCamera, selectMic, flipCamera, setQuality, resetCall]);
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;
