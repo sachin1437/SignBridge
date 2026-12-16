@@ -78,6 +78,7 @@ export const sockInvite = z.object({
   callType: z.enum(['one-to-one', 'group']),
 });
 export const sockCall = z.object({ callId: objectId });
+export const sockCaption = z.object({ callId: objectId, text: z.string().trim().min(1).max(120) });
 export const sockGroupInvite = z.object({ callId: objectId, userIds: z.array(objectId).min(1).max(7) });
 export const sockSdp = z.object({ callId: objectId, to: objectId, sdp: z.string().min(1).max(30000) });
 export const sockCandidate = z.object({

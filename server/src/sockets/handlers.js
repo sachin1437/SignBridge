@@ -146,5 +146,14 @@ export function registerHandlers(socket) {
   socket.on('webrtc:answer', relayHandler(S.sockSdp, 'webrtc:answer', (d) => ({ sdp: d.sdp })));
   socket.on('webrtc:ice-candidate', relayHandler(S.sockCandidate, 'webrtc:ice-candidate', (d) => ({ candidate: d.candidate })));
 
+  // ---------- sign recognition captions (text only; video never leaves the device) ----------
+  socket.on('caption:send', handle(S.sockCaption, async ({ callId, text }) => {
+    const room = cm.getRoom(callId);
+    if (!room?.participants.has(myId)) return;
+    for (const id of room.participants.keys()) {
+      if (id !== myId) cm.relay(callId, myId, id, 'caption:recv', { text });
+    }
+  }));
+
   socket.on('disconnect', () => cm.handleSocketDisconnect(myId, socket.id));
 }
